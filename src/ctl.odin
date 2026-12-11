@@ -515,13 +515,13 @@ CTL_HELP :: `commands (NODE is an id or a name, "self" inside votty):
   recap [--since 30m] [--show]           what happened while you were away (the card votty shows when you return)
   record start [--every 2s] | record stop FILE.gif|FILE.mp4 [--fps 10] | record status
                                          film the overview and turn it into a sped up GIF or video
-  spawn NAME TASK [--worktree] [--branch B] [--with claude|codex] [--model M] [--lead NODE]
+  spawn NAME TASK [--worktree] [--branch B] [--with claude|codex|opencode] [--model M] [--lead NODE]
                                          start an agent on a task (on its own worktree with --worktree);
                                          an agent of that name already running gets it as a message
   goal NODE TEXT --check COMMAND [--max ROUNDS]
                                          keep the agent going: after each turn COMMAND runs in a check
                                          node and its failures go back to the agent, up to ROUNDS times
-  watcher [--with claude|codex] [--model M]
+  watcher [--with claude|codex|opencode] [--model M]
                                          a cheap agent told about stuck nodes, failures, finished turns
                                          and workers editing the same files
   trigger add change PATH|every DURATION|ci [BRANCH] -- COMMAND...  | trigger list | trigger rm ID
@@ -1377,7 +1377,10 @@ agent_event :: proc(app: ^App, ws: ^Workspace, event, text: string) -> Ctl_Resul
 	switch event {
 	case "SessionStart":
 		ws.agent_at = .Idle
-		if text != "" do set_resume(ws, fmt.tprintf("claude --resume %s", text))
+		if session_id_ok(text) do set_resume(ws, fmt.tprintf("claude --resume %s", text))
+	case "Resume":
+		if ws.agent_at == .None do ws.agent_at = .Idle
+		if session_id_ok(text) do set_resume(ws, fmt.tprintf("opencode --session %s", text))
 	case "Screen":
 		ws.agent_at = .Idle
 		ws.screen_agent = true
@@ -1441,4 +1444,17 @@ desktop_notice :: proc(app: ^App, kind: string, ws: ^Workspace, extra: string) {
 		for o in app.spaces do if o.agent_at == .Working do return
 		spawn_detached({"notify-send", "-a", "votty", "every agent is done", fmt.tprintf("%s finished last", name)})
 	}
+}
+
+// the resume command is typed into a shell at the next start, so only plain ids get into it
+session_id_ok :: proc(id: string) -> bool {
+	if id == "" || len(id) > 128 do return false
+	for c in transmute([]u8)id {
+		switch c {
+		case 'a' ..= 'z', 'A' ..= 'Z', '0' ..= '9', '-', '_':
+		case:
+			return false
+		}
+	}
+	return true
 }

@@ -38,7 +38,7 @@ every node live on the overview, with its state: running, done, failed or waitin
 3. **Start a worker per part**, each on its own worktree and branch:
    ` + "`votty ctl spawn api \"<what, where, how to check it>\" --worktree --lead <your node name>`" + `.
    It writes the worker's first prompt, answers the folder trust question and places it under you.
-   Add ` + "`--with codex`" + ` when the user asks for Codex. Name nodes after their part.
+   Add ` + "`--with codex`" + ` when the user asks for Codex, ` + "`--with opencode`" + ` for OpenCode. Name nodes after their part.
    Also spawn helpers when they save time: a reviewer for a finished worker (` + "`--with codex`" + ` if
    it was written by Claude), a test writer next to an implementer, or a node that reproduces a bug first.
 4. **Set the goal.** ` + "`votty ctl goal api \"<done when>\" --check \"make test\"`" + ` runs the check after each
@@ -101,11 +101,185 @@ CODEX_NOTE :: "# votty in Codex\n\nYour shell sandbox cannot reach votty, so `vo
 
 SESSION_NOTE :: "You run inside the votty terminal, where the user watches every node live. Always run tests, builds and other commands the user would want to see with `votty run -- <command>` instead of directly: it runs them in your node's runs node and gives you the output and exit status. Start servers and watchers in their own node with `votty ctl new --bg --name server -- <command>` and read them with `votty ctl read server --lines 20`. Load the votty skill before splitting work across workers."
 
+OPENCODE_SESSION_NOTE :: "Run inside the votty terminal, where the user watches every node live. Run tests, builds and other commands the user should see with `votty run -- <command>` instead of directly. Start servers and watchers in their own node with `votty ctl new --bg --name server -- <command>` and read them with `votty ctl read server --lines 20`. Load the votty skill before splitting work across workers. Messages from other nodes arrive between your turns."
+
+OPENCODE_PLUGIN_TS :: `import { Plugin } from "@opencode/plugin"
+import { execFile } from "node:child_process"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
+
+const NODE = process.env.VOTTY_NODE || ""
+const BIN = process.env.VOTTY_BIN || ""
+const EXE = BIN ? join(BIN, "votty") : "votty"
+let NOTE = ""
+try {
+	NOTE = readFileSync(join(import.meta.dir, "votty-note.txt"), "utf8").trim()
+} catch (e) {}
+
+function ctl(args, timeout) {
+	return new Promise(function (resolve) {
+		execFile(EXE, ["ctl"].concat(args), { timeout: timeout || 60000, maxBuffer: 1048576 }, function (err, stdout, stderr) {
+			const out = ((stdout || "") + (stderr || "")).trim()
+			resolve({ ok: !err, out: out })
+		})
+	})
+}
+
+export default Plugin.define({
+	id: "votty",
+	async setup(ctx) {
+		if (!NODE) return
+		const tops = new Map()
+		const seen = new Set()
+		const busy = new Map()
+		const pending = new Map()
+		let asking = false
+
+		async function isTop(sid) {
+			if (tops.has(sid)) return tops.get(sid)
+			let top = false
+			try {
+				const s = await ctx.session.get({ sessionID: sid })
+				top = s && s.parentID ? false : true
+			} catch (e) {
+				top = false
+			}
+			tops.set(sid, top)
+			return top
+		}
+
+		await ctl(["agent", NODE, "Resume", ""])
+
+		await ctx.session.hook("prompt", async function (e) {
+			if (!(await isTop(e.sessionID))) return
+			if (!seen.has(e.sessionID)) {
+				seen.add(e.sessionID)
+				await ctl(["agent", NODE, "Resume", e.sessionID])
+			}
+			await ctl(["agent", NODE, "UserPromptSubmit", ""])
+		})
+
+		await ctx.session.hook("context", function (e) {
+			if (NOTE && Array.isArray(e.system) && !e.system.some(function (m) { return m && m.type === "text" && m.text === NOTE })) {
+				e.system.push({ type: "text", text: NOTE })
+			}
+		})
+
+		try {
+			const path = join(import.meta.dir, "votty.md")
+			const content = readFileSync(path, "utf8")
+			await ctx.skill.transform(function (editor) {
+				editor.add({ id: "votty", name: "votty", description: "Work with votty nodes, workers and the overview", path: path, content: content })
+			})
+		} catch (e) {}
+
+		await ctx.tool.hook("execute.before", async function (e) {
+			const input = e.input || {}
+			const pick = input.command || input.filePath || input.file_path || input.path || input.url || input.pattern || input.description
+			let what = e.tool
+			if (pick) what = e.tool + ": " + String(pick)
+			if (what.length > 200) what = what.slice(0, 200)
+			const r = await ctl(["agent", NODE, "PreToolUse", what])
+			if (!r.ok && r.out.indexOf("token budget") >= 0) throw new Error(r.out)
+		})
+
+		async function onExec(type, data) {
+			const sid = data.sessionID
+			const top = await isTop(sid)
+			if (type === "session.execution.started") {
+				if (top) {
+					busy.set(sid, (busy.get(sid) || 0) + 1)
+					await ctl(["agent", NODE, "UserPromptSubmit", ""])
+				}
+				return
+			}
+			if (top) {
+				const n = (busy.get(sid) || 0) - 1
+				if (n > 0) busy.set(sid, n)
+				else busy.delete(sid)
+			}
+			if (!top) return
+			if (busy.size > 0) return
+			const inbox = await ctl(["inbox", NODE])
+			if (inbox.ok && inbox.out !== "") {
+				try {
+					await ctx.session.prompt({ sessionID: sid, text: inbox.out })
+					return
+				} catch (e) {}
+			}
+			let tokens = 0
+			try {
+				const s = await ctx.session.get({ sessionID: sid })
+				if (s && s.tokens) tokens = s.tokens.input + s.tokens.output + s.tokens.cache.write
+			} catch (e) {}
+			await ctl(["agent", NODE, "Stop", tokens > 0 ? String(tokens) : ""])
+		}
+
+		async function onAsked(data) {
+			if (asking) return
+			asking = true
+			const sid = data.sessionID
+			pending.set(data.id, sid)
+			const what = data.action + ": " + (data.resources || []).join(" ")
+			const r = await ctl(["ask", NODE, what, "--options", "allow,deny", "--permission", "--timeout", "3600"], 3700000)
+			pending.delete(data.id)
+			asking = false
+			const ans = r.out.trim().toLowerCase()
+			if (!r.ok || (ans !== "allow" && ans !== "deny")) return
+			try {
+				const list = await ctx.permission.list({ sessionID: sid })
+				const still = Array.isArray(list) && list.some(function (p) { return p.id === data.id })
+				if (still) await ctx.permission.reply({ sessionID: sid, requestID: data.id, decision: ans === "allow" ? "once" : "reject" })
+			} catch (e) {}
+		}
+
+		async function onReplied(data) {
+			if (!pending.has(data.requestID)) return
+			await ctl(["answer", NODE, data.reply === "reject" ? "deny" : "allow"])
+		}
+
+		const ac = new AbortController()
+		;(async function () {
+			try {
+				const it = ctx.event.subscribe({
+					types: [
+						"session.execution.started",
+						"session.execution.succeeded",
+						"session.execution.failed",
+						"session.execution.interrupted",
+						"permission.asked",
+						"permission.replied",
+					],
+					signal: ac.signal,
+				})
+				for await (const ev of it) {
+					const type = ev.type
+					const data = ev.data
+					if (type === "permission.asked") {
+						void onAsked(data)
+					} else if (type === "permission.replied") {
+						void onReplied(data)
+					} else {
+						await onExec(type, data)
+					}
+				}
+			} catch (e) {}
+		})()
+
+		return async function () {
+			ac.abort()
+			await ctl(["agent", NODE, "SessionEnd", ""])
+		}
+	},
+})
+`
+
 HOOK_EVENTS :: [?]string{"SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PermissionRequest", "Notification", "Stop", "SessionEnd"}
 
 // subcommands that are not a session, so they run untouched
 CLAUDE_TOOLS :: "accept-program|agents|attach|auth|auto-mode|doctor|gateway|import|install|logs|mcp|plugin|purge|respawn|rm|setup-token|stop|ultrareview|update"
 CODEX_TOOLS :: "agents|exec|e|review|login|logout|mcp|plugin|mcp-server|app-server|remote-control|completion|update|doctor|sandbox|debug|apply|a|queue|archive|delete|migrate-rollouts|unarchive|cloud|exec-server|features|help"
+OPENCODE_TOOLS :: "auth|run|serve|service|api|debug|plugin|mcp|models|session|stats|upgrade|update|uninstall|acp|machine|pair|reload|mini"
 
 // read only votty commands claude may run without asking
 CLAUDE_ALLOWED :: [?]string{"list", "status", "read", "history", "wait", "board", "notify", "ask", "task", "checkpoints", "msg", "diff", "plan", "spawn", "goal"}
@@ -127,18 +301,22 @@ find_real :: proc(name, bin: string) -> string {
 	)
 }
 
-// writes the claude plugin, the codex instructions and wrappers that start both with them;
+// writes the claude and opencode plugins, the codex instructions and wrappers that start all three with them;
 // returns the wrappers' directory, which goes first on every pane's PATH
 agent_kit :: proc() -> string {
 	dir := integration_dir()
 	exe := self_exe()
 	bin := fmt.tprintf("%s/bin", dir)
 	plugin := fmt.tprintf("%s/claude-plugin", dir)
-	for d in ([]string{bin, plugin, fmt.tprintf("%s/.claude-plugin", plugin), fmt.tprintf("%s/skills", plugin), fmt.tprintf("%s/skills/votty", plugin), fmt.tprintf("%s/hooks", plugin)}) {
+	opencode_plugin := fmt.tprintf("%s/opencode-plugin", dir)
+	for d in ([]string{bin, plugin, opencode_plugin, fmt.tprintf("%s/.claude-plugin", plugin), fmt.tprintf("%s/skills", plugin), fmt.tprintf("%s/skills/votty", plugin), fmt.tprintf("%s/hooks", plugin)}) {
 		os.make_directory(d, USER_ONLY)
 	}
 	write_if_changed(fmt.tprintf("%s/.claude-plugin/plugin.json", plugin), "{\"name\": \"votty\", \"description\": \"Work with votty nodes, workers and the overview\", \"version\": \"1.0.0\"}\n")
 	write_if_changed(fmt.tprintf("%s/skills/votty/SKILL.md", plugin), SKILL_MD)
+	write_if_changed(fmt.tprintf("%s/index.ts", opencode_plugin), OPENCODE_PLUGIN_TS)
+	write_if_changed(fmt.tprintf("%s/votty.md", opencode_plugin), SKILL_MD)
+	write_if_changed(fmt.tprintf("%s/votty-note.txt", opencode_plugin), OPENCODE_SESSION_NOTE)
 	hooks := strings.builder_make(context.temp_allocator)
 	strings.write_string(&hooks, "{\"hooks\": {")
 	for ev, i in HOOK_EVENTS {
@@ -168,7 +346,11 @@ agent_kit :: proc() -> string {
 		"#!/bin/sh\n%scase \"$1\" in %s) exec \"$real\" \"$@\";; esac\nreport() {{ [ -n \"$VOTTY_NODE\" ] && '%s' ctl agent \"$VOTTY_NODE\" \"$1\" </dev/null >/dev/null 2>&1; }}\ntrap '' INT\nreport Screen\n\"$real\" -c \"developer_instructions='''$(cat '%s')'''\" -c 'tui.notifications=[\"approval-requested\"]' -c check_for_update_on_startup=false -c \"mcp_servers.votty.command='%s'\" -c 'mcp_servers.votty.args=[\"mcp\"]' -c 'mcp_servers.votty.env_vars=[\"VOTTY_SOCKET\",\"VOTTY_NODE\"]' -c 'mcp_servers.votty.tool_timeout_sec=600' %s\"$@\"\ns=$?\nreport SessionEnd\nexit $s\n",
 		find_real("codex", bin), CODEX_TOOLS, exe, codex_md, exe, strings.to_string(approve),
 	)
-	for w in ([][2]string{{"claude", claude}, {"codex", codex}}) {
+	opencode := fmt.tprintf(
+		"#!/bin/sh\n%scase \"$1\" in %s) exec \"$real\" \"$@\";; esac\nOPENCODE_CONFIG_CONTENT='{{\"plugins\":[\"%s\"]}}' exec \"$real\" --standalone \"$@\"\n",
+		find_real("opencode", bin), OPENCODE_TOOLS, opencode_plugin,
+	)
+	for w in ([][2]string{{"claude", claude}, {"codex", codex}, {"opencode", opencode}}) {
 		path := fmt.tprintf("%s/%s", bin, w[0])
 		write_if_changed(path, w[1])
 		os.chmod(path, {.Read_User, .Write_User, .Execute_User})

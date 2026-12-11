@@ -22,8 +22,9 @@ spawn_agent :: proc(app: ^App, name, task, cwd: string, worktree: bool, branch, 
 	if worktree do strings.write_string(&sb, "Commit on your branch when it is done. ")
 	if lead != "" do fmt.sbprintf(&sb, "When you finish or get stuck, tell your lead with `votty ctl msg %s \"<one line>\"`.", lead)
 	argv := make([dynamic]string, context.temp_allocator)
-	append(&argv, "codex" if with == "codex" else "claude")
+	append(&argv, with if with == "codex" || with == "opencode" else "claude")
 	if model != "" do append(&argv, "--model", model)
+	if with == "opencode" do append(&argv, "--prompt")
 	append(&argv, strings.to_string(sb))
 	b := branch
 	if worktree && b == "" do b = fmt.tprintf("agent/%s", name)
@@ -341,7 +342,7 @@ agentic_command :: proc(app: ^App, verb: string, args: ^[dynamic]string) -> Ctl_
 		lead, _ := option(args, "--lead")
 		branch, has_branch := option(args, "--branch")
 		worktree := flag(args, "--worktree") || has_branch
-		if len(args) < 2 do return {ok = false, body = "usage: spawn NAME TASK [--worktree] [--branch B] [--cwd D] [--with claude|codex] [--model M] [--lead NODE]"}
+		if len(args) < 2 do return {ok = false, body = "usage: spawn NAME TASK [--worktree] [--branch B] [--cwd D] [--with claude|codex|opencode] [--model M] [--lead NODE]"}
 		if cwd == "" do cwd = app.project
 		ws, err := spawn_agent(app, args[0], strings.join(args[1:], " ", context.temp_allocator), cwd, worktree, branch, with, model, lead)
 		if ws == nil do return {ok = false, body = err}
@@ -363,7 +364,7 @@ agentic_command :: proc(app: ^App, verb: string, args: ^[dynamic]string) -> Ctl_
 	case "watcher":
 		with, _ := option(args, "--with")
 		model, has_model := option(args, "--model")
-		if !has_model && with != "codex" do model = "haiku"
+		if !has_model && with != "codex" && with != "opencode" do model = "haiku"
 		if w := watcher_node(app); w != nil do return {ok = true, body = fmt.tprintf("%d", w.id)}
 		ws, err := spawn_agent(app, "watcher", WATCHER_TASK, app.project, false, "", with, model, "")
 		if ws == nil do return {ok = false, body = err}

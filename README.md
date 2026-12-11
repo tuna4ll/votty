@@ -30,11 +30,16 @@ Linux x86-64 only. To build from source, install [Odin](https://odin-lang.org) a
 
 ```sh
 votty
-claude      # or codex, in any node
+claude      # or codex or opencode, in any node
 ```
 
-Then ask for the whole job. `claude` and `codex` started inside votty already know how to
-use it: Claude Code through a plugin with a skill and hooks, Codex through MCP tools.
+Then ask for the whole job. `claude`, `codex` and `opencode` started inside votty already know
+how to use it: Claude Code and OpenCode through a plugin with a skill and hooks, Codex through
+MCP tools.
+
+OpenCode needs v2.4 or newer. Its nodes run with `--standalone` (one private server per node)
+and load the votty plugin through `OPENCODE_CONFIG_CONTENT`; opencode subcommands pass through
+untouched.
 
 - Approve an agent's tool request from the overview with <kbd>1</kbd> or <kbd>2</kbd>, or open the node to answer it there.
 - Agents message each other with `votty ctl msg`, and the lead keeps a plan checklist that merges tick off.
