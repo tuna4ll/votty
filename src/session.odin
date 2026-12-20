@@ -87,7 +87,12 @@ session_migrate :: proc() {
 	path := session_path(root)
 	if !os.exists(path) {
 		os.make_directory_all(path[:strings.last_index_byte(path, '/')])
-		if os.write_entire_file(path, transmute([]u8)fmt.tprintf("root\t%s\n%s", root, string(data))) != nil do return
+		sb := strings.builder_make(context.temp_allocator)
+		strings.write_string(&sb, "root")
+		field(&sb, root)
+		strings.write_byte(&sb, '\n')
+		strings.write_bytes(&sb, data)
+		if os.write_entire_file(path, transmute([]u8)strings.to_string(sb)) != nil do return
 	}
 	os.rename(old, fmt.tprintf("%s.old", old))
 }

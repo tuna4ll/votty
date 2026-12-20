@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:os"
 import "core:strconv"
 import "core:strings"
+import "core:sys/posix"
 import "core:time"
 import "gfx"
 import "vendor:glfw"
@@ -238,10 +239,11 @@ record_frame :: proc(app: ^App, path: string) {
 
 @(private = "file")
 RECORD_ENCODE :: `d=$1; out=$2; fps=$3; note=$4
+trap 'rm -rf -- "$d"' EXIT
 case "$out" in
-*.gif) ffmpeg -y -loglevel error -framerate "$fps" -i "$d/%05d.png" -vf "scale='min(1280,iw)':-2:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4" "$d/out.gif" && mv "$d/out.gif" "$out" ;;
-*) ffmpeg -y -loglevel error -framerate "$fps" -i "$d/%05d.png" -vf "scale='min(1920,iw)':-2" -c:v libx264 -pix_fmt yuv420p "$d/out.mp4" && mv "$d/out.mp4" "$out" ;;
-esac && rm -rf "$d" && [ "$note" = 1 ] && notify-send -a votty "Recording saved" "$out"`
+*.gif) ffmpeg -y -loglevel error -framerate "$fps" -i "$d/%05d.png" -vf "scale='min(1280,iw)':-2:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4" "$d/out.gif" && mv -- "$d/out.gif" "$out" ;;
+*) ffmpeg -y -loglevel error -framerate "$fps" -i "$d/%05d.png" -vf "scale='min(1920,iw)':-2" -c:v libx264 -pix_fmt yuv420p "$d/out.mp4" && mv -- "$d/out.mp4" "$out" ;;
+esac && [ "$note" = 1 ] && notify-send -a votty -- "Recording saved" "$out"`
 
 recording_command :: proc(app: ^App, args: ^[dynamic]string) -> Ctl_Result {
 	rec := &app.rec
@@ -291,7 +293,10 @@ recording_command :: proc(app: ^App, args: ^[dynamic]string) -> Ctl_Result {
 @(private = "file")
 on_path :: proc(name: string) -> bool {
 	for d in strings.split(os.get_env("PATH", context.temp_allocator), ":", context.temp_allocator) {
-		if d != "" && os.exists(fmt.tprintf("%s/%s", d, name)) do return true
+		if d == "" do continue
+		cp := strings.clone_to_cstring(fmt.tprintf("%s/%s", d, name), context.temp_allocator)
+		st: posix.stat_t
+		if posix.stat(cp, &st) == .OK && posix.S_ISREG(st.st_mode) && posix.access(cp, {.X_OK}) == .OK do return true
 	}
 	return false
 }

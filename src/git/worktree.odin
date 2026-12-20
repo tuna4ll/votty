@@ -32,12 +32,16 @@ run_capture :: proc(argv: []string, allocator := context.temp_allocator) -> (out
 	sb := strings.builder_make(allocator)
 	for {
 		n := posix.read(fds[0], &buf[0], len(buf))
-		if n <= 0 do break
+		if n < 0 {
+			if posix.errno() == .EINTR do continue
+			break
+		}
+		if n == 0 do break
 		if len(sb.buf) < 1 << 20 do strings.write_bytes(&sb, buf[:n])
 	}
 	posix.close(fds[0])
 	st: i32
-	posix.waitpid(pid, &st, {})
+	for posix.waitpid(pid, &st, {}) < 0 && posix.errno() == .EINTR {}
 	code = int((st >> 8) & 0xff) if st & 0x7f == 0 else 128 + int(st & 0x7f)
 	return strings.trim_space(strings.to_string(sb)), code
 }
@@ -69,8 +73,8 @@ make_worktree :: proc(dir, branch: string) -> (path: string, err: string) {
 	return target, ""
 }
 
-// the checked out branch of the repository holding dir, read from .git without running git
-git_branch :: proc(dir: string) -> string {
+@(private = "file")
+git_head :: proc(dir: string) -> (branch: string, detached: bool, ok: bool) {
 	d := dir
 	for d != "" && d != "/" {
 		dot := fmt.tprintf("%s/.git", d)
@@ -80,19 +84,29 @@ git_branch :: proc(dir: string) -> string {
 		} else if data, err := os.read_entire_file(dot, context.temp_allocator); err == nil {
 			// worktrees point at their git dir from a file
 			s := strings.trim_space(string(data))
-			if strings.has_prefix(s, "gitdir: ") do head = fmt.tprintf("%s/HEAD", s[8:])
+			if strings.has_prefix(s, "gitdir: ") {
+				gdir := s[8:]
+				if !filepath.is_abs(gdir) do gdir, _ = filepath.join({d, gdir}, context.temp_allocator)
+				head = fmt.tprintf("%s/HEAD", gdir)
+			}
 		}
 		if head != "" {
 			data, err := os.read_entire_file(head, context.temp_allocator)
-			if err != nil do return ""
+			if err != nil do return "", false, false
 			s := strings.trim_space(string(data))
-			if strings.has_prefix(s, "ref: refs/heads/") do return s[16:]
-			return s[:min(len(s), 8)]
+			if strings.has_prefix(s, "ref: refs/heads/") do return s[16:], false, true
+			return s[:min(len(s), 8)], true, true
 		}
 		i := strings.last_index_byte(d, '/')
 		d = d[:max(i, 0)]
 	}
-	return ""
+	return "", false, false
+}
+
+// the checked out branch of the repository holding dir, read from .git without running git
+git_branch :: proc(dir: string) -> string {
+	b, _, ok := git_head(dir)
+	return b if ok else ""
 }
 
 Diff_Stat :: struct {
@@ -153,11 +167,11 @@ diff_label :: proc(st: Diff_Stat) -> string {
 CHECKPOINT_SH :: `set -e
 cd "$1"
 git rev-parse --verify -q HEAD >/dev/null
-idx=$(git rev-parse --git-path votty-index)
-cp "$(git rev-parse --git-path index)" "$idx" 2>/dev/null || true
-GIT_INDEX_FILE=$idx git add -A
-tree=$(GIT_INDEX_FILE=$idx git write-tree)
-rm -f "$idx"
+idx=$(mktemp "$(git rev-parse --git-path votty-index.XXXXXX)")
+trap 'rm -f "$idx"' EXIT
+cp "$(git rev-parse --git-path index)" "$idx" 2>/dev/null || rm -f "$idx"
+GIT_INDEX_FILE="$idx" git add -A
+tree=$(GIT_INDEX_FILE="$idx" git write-tree)
 last=$(git for-each-ref --sort=-refname --count=1 --format='%(objectname)' "refs/votty/$2/")
 if [ -n "$last" ] && [ "$(git rev-parse "$last^{tree}")" = "$tree" ] && [ "$(git rev-parse "$last^")" = "$(git rev-parse HEAD)" ]; then
 	git rev-parse --short "$last"
@@ -198,8 +212,19 @@ checkpoints :: proc(dir: string, node: int) -> []Checkpoint {
 	return list[:]
 }
 
+@(private = "file")
+is_hex_sha :: proc(s: string) -> bool {
+	if len(s) == 0 do return false
+	for i in 0 ..< len(s) {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) do return false
+	}
+	return true
+}
+
 // puts the working tree and branch back to a checkpoint, saving the current state first
 rollback :: proc(dir: string, node: int, sha: string) -> string {
+	if !is_hex_sha(sha) do return "invalid checkpoint sha"
 	if _, ok := checkpoint(dir, node, "before rollback"); !ok do return "cannot save the current state"
 	if out, code := run_capture({"sh", "-c", ROLLBACK_SH, "sh", dir, sha}); code != 0 do return fmt.tprintf("rollback failed: %s", out)
 	return ""
@@ -214,10 +239,12 @@ merge_worktree :: proc(dir, into: string, rebase := false) -> (top, branch, err:
 	common, _ := run_capture({"git", "-C", top, "rev-parse", "--path-format=absolute", "--git-common-dir"})
 	if own == common do return "", "", "the node is not on a linked worktree"
 	main := filepath.dir(common)
-	branch = git_branch(top)
-	if branch == "" do return "", "", "the worktree has no branch checked out"
+	b, detached, ok := git_head(top)
+	if !ok || detached || b == "" do return "", "", "the worktree has no branch checked out"
+	branch = b
 	if dirty, _ := run_capture({"git", "-C", top, "status", "--porcelain"}); dirty != "" do return "", "", "the node has uncommitted changes; commit them first"
-	target := git_branch(main)
+	target, main_detached, main_ok := git_head(main)
+	if !main_ok || main_detached || target == "" do return "", "", "the main checkout has no branch checked out"
 	if into != "" && into != target do return "", "", fmt.tprintf("the main checkout has %s out, not %s", target, into)
 	if dirty, _ := run_capture({"git", "-C", main, "status", "--porcelain", "--untracked-files=no"}); dirty != "" do return "", "", "the main checkout has uncommitted changes"
 	// a merge queue puts each branch on top of what landed before it
@@ -239,10 +266,11 @@ merge_worktree :: proc(dir, into: string, rebase := false) -> (top, branch, err:
 
 // drops a merged worktree and its branch; the reason when git refuses
 remove_worktree :: proc(top, branch: string) -> string {
-	common, _ := run_capture({"git", "-C", top, "rev-parse", "--path-format=absolute", "--git-common-dir"})
+	common, code := run_capture({"git", "-C", top, "rev-parse", "--path-format=absolute", "--git-common-dir"})
+	if code != 0 || common == "" do return "cannot find main repository for worktree"
 	main := filepath.dir(common)
-	if out, code := run_capture({"git", "-C", main, "worktree", "remove", top}); code != 0 do return out
-	if out, code := run_capture({"git", "-C", main, "branch", "-d", branch}); code != 0 do return out
+	if out, rcode := run_capture({"git", "-C", main, "worktree", "remove", top}); rcode != 0 do return out
+	if out, bcode := run_capture({"git", "-C", main, "branch", "-d", branch}); bcode != 0 do return out
 	return ""
 }
 

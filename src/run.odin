@@ -66,10 +66,13 @@ run_finish :: proc(p: ^Pane, code: int) {
 	tail[0] = 'X'
 	endian.put_i32(tail[1:], .Little, i32(code))
 	append(&p.run.queue, ..tail[:])
-	// the last bytes go out blocking so the status is never lost
-	flags := posix.fcntl(p.run.conn, .GETFL)
-	posix.fcntl(p.run.conn, .SETFL, flags &~ posix.O_NONBLOCK)
-	run_flush(p)
+	// keep the socket non-blocking and flush with a short bounded poll
+	pfd := posix.pollfd{fd = p.run.conn, events = {.OUT}}
+	for _ in 0 ..< 5 {
+		run_flush(p)
+		if !p.run.active || len(p.run.queue) == 0 do break
+		if posix.poll(&pfd, 1, 10) <= 0 do break
+	}
 	run_detach(p)
 }
 
@@ -364,10 +367,13 @@ shim_main :: proc(args: []string) -> int {
 	if real == "" do real = "/bin/sh"
 	has_c := false
 	script := ""
-	for a, i in args do if a == "-c" || (len(a) > 1 && a[0] == '-' && a[1] != '-' && strings.contains_rune(a, 'c')) {
-		has_c = true
-		if i + 1 < len(args) do script = args[i + 1]
-		break
+	for a, i in args {
+		if a == "--" || len(a) == 0 || a[0] != '-' do break
+		if a == "-c" || (len(a) > 1 && a[1] != '-' && strings.contains_rune(a, 'c')) {
+			has_c = true
+			if i + 1 < len(args) do script = args[i + 1]
+			break
+		}
 	}
 	inside := os.get_env("VOTTY_IN_RUN", context.temp_allocator) != ""
 	// votty's own commands (hooks, ctl, mcp) never get a runs tab

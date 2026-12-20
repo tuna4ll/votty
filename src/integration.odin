@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
+import "core:sys/posix"
 
 // prompt and command markers (osc 133) for shells that do not send them natively;
 // fish 4 already does
@@ -17,12 +18,12 @@ PS1="${PS1}\[\e]133;B\a\]"
 
 ZSH_ENV :: `if [[ -n $VOTTY_ZDOTDIR ]]; then ZDOTDIR=$VOTTY_ZDOTDIR; else unset ZDOTDIR; fi
 unset VOTTY_ZDOTDIR
-[[ -f ${ZDOTDIR:-$HOME}/.zshenv ]] && source ${ZDOTDIR:-$HOME}/.zshenv
+[[ -f "${ZDOTDIR:-$HOME}/.zshenv" ]] && source "${ZDOTDIR:-$HOME}/.zshenv"
 if [[ -o interactive ]]; then
   __votty_precmd() {
     local s=$?
     # rc files often put ~/.local/bin first, which would hide the agent wrappers
-    [[ -n $VOTTY_BIN && $PATH != $VOTTY_BIN:* ]] && PATH=$VOTTY_BIN:$PATH
+    [[ -n $VOTTY_BIN && $PATH != $VOTTY_BIN:* ]] && PATH="$VOTTY_BIN:$PATH"
     print -n "\e]133;D;$s\a\e]133;A\a"
   }
   __votty_preexec() {
@@ -40,9 +41,19 @@ USER_ONLY :: os.Permissions{.Read_User, .Write_User, .Execute_User}
 // a private directory for the integration files, created once per run
 integration_dir :: proc(allocator := context.temp_allocator) -> string {
 	base := os.get_env("XDG_RUNTIME_DIR", context.temp_allocator)
-	if base == "" do base = "/tmp"
+	in_tmp := base == ""
+	if in_tmp do base = "/tmp"
 	dir := fmt.aprintf("%s/votty-%d", base, os.get_uid(), allocator = allocator)
 	os.make_directory(dir, USER_ONLY)
+	if in_tmp {
+		st: posix.stat_t
+		cdir := strings.clone_to_cstring(dir, context.temp_allocator)
+		if posix.lstat(cdir, &st) != .OK || !posix.S_ISDIR(st.st_mode) || int(st.st_uid) != os.get_uid() || (transmute(u32)st.st_mode & 0o077) != 0 {
+			fallback := fmt.aprintf("%s/runtime", state_dir(), allocator = allocator)
+			os.make_directory_all(fallback, USER_ONLY)
+			return fallback
+		}
+	}
 	return dir
 }
 
