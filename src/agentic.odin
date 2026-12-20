@@ -127,6 +127,14 @@ drop_goal_edge :: proc(app: ^App, agent, check: int) {
 
 @(private = "file")
 goal_notice :: proc(app: ^App, kind: string, ws: ^Workspace) {
+	if kind == "closed" {
+		for &g in app.goals {
+			if g.done || g.check != ws.id do continue
+			g.done = true
+			drop_goal_edge(app, g.agent, g.check)
+		}
+		return
+	}
 	if kind != "finished" do return
 	for &g in app.goals {
 		if g.done || g.check != ws.id do continue

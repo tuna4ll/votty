@@ -7,6 +7,7 @@ import "core:os"
 import "core:path/filepath"
 import "core:strconv"
 import "core:strings"
+import "core:time"
 import "gfx"
 
 // a flow file names stages that run as agents, commands or questions, each once its needs are done:
@@ -56,14 +57,16 @@ Flow :: struct {
 	lead:      string,
 	home:      int,
 	priority:  int,
-	limit:     int,
-	budget:    int,
-	paused:    bool,
-	ended:     bool,
-	stages:    [dynamic]Flow_Stage,
-	expanded:  [dynamic]bool,
-	listing:   [dynamic]bool, // a stage waiting for its each=cmd: list
-	insts:     [dynamic]Flow_Inst,
+	limit:         int,
+	budget:        int,
+	paused:        bool,
+	budget_paused: bool,
+	ended:         bool,
+	stages:        [dynamic]Flow_Stage,
+	expanded:      [dynamic]bool,
+	listing:       [dynamic]bool, // a stage waiting for its each=cmd: list
+	listing_at:    [dynamic]time.Tick,
+	insts:         [dynamic]Flow_Inst,
 }
 
 flows_free :: proc(app: ^App) {
@@ -81,6 +84,7 @@ flow_free :: proc(f: ^Flow) {
 	stages_free(&f.stages)
 	delete(f.expanded)
 	delete(f.listing)
+	delete(f.listing_at)
 	for i in f.insts do inst_free(i)
 	delete(f.insts)
 }
@@ -93,12 +97,15 @@ inst_free :: proc(i: Flow_Inst) {
 }
 
 @(private = "file")
+stage_free :: proc(s: Flow_Stage) {
+	for x in ([]string{s.name, s.agent, s.model, s.prompt, s.run, s.ask, s.check, s.each, s.onfail}) do delete(x)
+	for n in s.needs do delete(n)
+	delete(s.needs)
+}
+
+@(private = "file")
 stages_free :: proc(stages: ^[dynamic]Flow_Stage) {
-	for s in stages {
-		for x in ([]string{s.name, s.agent, s.model, s.prompt, s.run, s.ask, s.check, s.each, s.onfail}) do delete(x)
-		for n in s.needs do delete(n)
-		delete(s.needs)
-	}
+	for s in stages do stage_free(s)
 	delete(stages^)
 }
 
@@ -122,6 +129,11 @@ flow_parse :: proc(text: string, stages: ^[dynamic]Flow_Stage, limit, budget: ^i
 			if len(f) < 2 do return fmt.tprintf("line %d: stage needs a name", n)
 			s := Flow_Stage{name = strings.clone(f[1])}
 			needs := make([dynamic]string)
+			added := false
+			defer if !added {
+				s.needs = needs[:]
+				stage_free(s)
+			}
 			for i := 2; i < len(f); i += 1 {
 				w := f[i]
 				eq := strings.index_byte(w, '=')
@@ -129,23 +141,23 @@ flow_parse :: proc(text: string, stages: ^[dynamic]Flow_Stage, limit, budget: ^i
 				if eq > 0 do key, val = w[:eq], w[eq + 1:]
 				switch key {
 				case "--":
-					s.prompt = strings.clone(strings.join(f[i + 1:], " ", context.temp_allocator))
+					replace(&s.prompt, strings.join(f[i + 1:], " ", context.temp_allocator))
 					i = len(f)
 				case "agent":
 					if val != "claude" && val != "codex" && val != "opencode" do return fmt.tprintf("line %d: agent must be claude, codex or opencode", n)
-					s.agent = strings.clone(val)
+					replace(&s.agent, val)
 				case "model":
-					s.model = strings.clone(val)
+					replace(&s.model, val)
 				case "run":
-					s.run = strings.clone(val)
+					replace(&s.run, val)
 				case "ask":
-					s.ask = strings.clone(val)
+					replace(&s.ask, val)
 				case "check":
-					s.check = strings.clone(val)
+					replace(&s.check, val)
 				case "each":
-					s.each = strings.clone(val)
+					replace(&s.each, val)
 				case "onfail":
-					s.onfail = strings.clone(val)
+					replace(&s.onfail, val)
 				case "needs":
 					for x in strings.split(val, ",", context.temp_allocator) do if x != "" do append(&needs, strings.clone(x))
 				case "worktree":
@@ -163,6 +175,7 @@ flow_parse :: proc(text: string, stages: ^[dynamic]Flow_Stage, limit, budget: ^i
 			s.needs = needs[:]
 			kinds := int(s.prompt != "") + int(s.run != "") + int(s.ask != "")
 			append(stages, s)
+			added = true
 			if kinds != 1 do return fmt.tprintf("line %d: a stage has one of -- PROMPT, run= or ask=", n)
 			if s.agent == "" && s.prompt != "" do stages[len(stages) - 1].agent = strings.clone("claude")
 		case:
@@ -198,6 +211,7 @@ flow_start :: proc(app: ^App, file, task, lead, dir: string, priority: int) -> (
 	f.file, f.task, f.lead, f.dir = strings.clone(file), strings.clone(task), strings.clone(lead), strings.clone(dir)
 	resize(&f.expanded, len(f.stages))
 	resize(&f.listing, len(f.stages))
+	resize(&f.listing_at, len(f.stages))
 	home := new_workspace(app, dir, nil, fmt.tprintf("flow %s", f.name), false)
 	if home == nil {
 		flow_free(&f)
@@ -248,6 +262,7 @@ flow_step :: proc(app: ^App, f: ^Flow, total: ^int) {
 		for i in f.insts do if ws := space_of(app, i.node); ws != nil do spent += ws.tokens
 		if spent > f.budget {
 			f.paused = true
+			f.budget_paused = true
 			flow_say(app, f, fmt.tprintf("paused: %s of %s tokens spent; flow resume %d goes on", short_count(spent), short_count(f.budget), f.id), true)
 		}
 	}
@@ -361,14 +376,34 @@ expand :: proc(app: ^App, f: ^Flow, si: int) {
 		for x in strings.split(s.each[5:], ",", context.temp_allocator) do if x != "" do append(&items, Item{x, 0})
 	case strings.has_prefix(s.each, "cmd:"):
 		out := fmt.tprintf("%s/flow-%d-%d-%d.list", integration_dir(), os.get_pid(), f.id, si)
+		err_out := fmt.tprintf("%s.err", out)
 		if !f.listing[si] {
 			f.listing[si] = true
-			spawn_detached({"sh", "-c", "cd \"$1\" && (sh -c \"$2\") > \"$3.tmp\" 2>/dev/null; mv \"$3.tmp\" \"$3\"", "sh", f.dir, fill(app, f, s.each[4:], {}), out})
+			f.listing_at[si] = time.tick_now()
+			os.remove(out)
+			os.remove(err_out)
+			spawn_detached({"sh", "-c", "if (cd \"$1\" && sh -c \"$2\") > \"$3.tmp\" 2>/dev/null; then mv \"$3.tmp\" \"$3\"; else rm -f \"$3.tmp\"; : > \"$3.err\"; fi", "sh", f.dir, fill(app, f, s.each[4:], {}), out})
 			return
 		}
 		data, err := os.read_entire_file(out, context.temp_allocator)
-		if err != nil do return
+		if err != nil {
+			if _, eerr := os.read_entire_file(err_out, context.temp_allocator); eerr == nil {
+				os.remove(err_out)
+				f.listing[si] = false
+				f.expanded[si] = true
+				append(&f.insts, Flow_Inst{stage = si, state = .Failed, why = strings.clone("each=cmd failed")})
+				return
+			}
+			if time.tick_since(f.listing_at[si]) > time.Minute {
+				f.listing[si] = false
+				f.expanded[si] = true
+				append(&f.insts, Flow_Inst{stage = si, state = .Failed, why = strings.clone("each=cmd timed out")})
+				return
+			}
+			return
+		}
 		os.remove(out)
+		f.listing[si] = false
 		text := string(data)
 		for line in strings.split_lines_iterator(&text) do if l := strings.trim_space(line); l != "" do append(&items, Item{l, 0})
 	case:
@@ -426,16 +461,20 @@ fill :: proc(app: ^App, f: ^Flow, text: string, inst: ^Flow_Inst) -> string {
 		if src := space_of(app, inst.src); src != nil do node = string(src.name[:])
 		s, _ = strings.replace_all(s, "{node}", node, context.temp_allocator)
 	}
-	for {
-		at := strings.index(s, "{result:")
-		if at < 0 do break
+	pos := 0
+	for pos < len(s) {
+		rel := strings.index(s[pos:], "{result:")
+		if rel < 0 do break
+		at := pos + rel
 		end := strings.index_byte(s[at:], '}')
 		if end < 0 do break
 		name := s[at + 8:at + end]
 		si := stage_index(f.stages[:], name)
 		parts := make([dynamic]string, context.temp_allocator)
 		for i in f.insts do if i.stage == si && i.state == .Done && i.result != "" do append(&parts, i.result)
-		s = fmt.tprintf("%s%s%s", s[:at], strings.join(parts[:], "\n", context.temp_allocator), s[at + end + 1:])
+		rep := strings.join(parts[:], "\n", context.temp_allocator)
+		s = fmt.tprintf("%s%s%s", s[:at], rep, s[at + end + 1:])
+		pos = at + len(rep)
 	}
 	return s
 }
@@ -731,7 +770,10 @@ flow_command :: proc(app: ^App, args: ^[dynamic]string) -> Ctl_Result {
 			f.paused = true
 		case "resume":
 			f.paused = false
-			f.budget = 0 if f.budget > 0 else f.budget
+			if f.budget_paused {
+				f.budget_paused = false
+				f.budget = 0
+			}
 		case "stop":
 			f.ended = true
 		}

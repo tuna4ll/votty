@@ -467,9 +467,11 @@ permission_hook :: proc(node: string, in_obj: json.Object) -> int {
 	}
 	ok, answer := ctl_call({"ask", node, what, "--options", "allow,deny", "--permission"})
 	if !ok || (answer != "allow" && answer != "deny") do return 0
-	behavior := answer
-	fmt.printf(`{{"hookSpecificOutput": {{"hookEventName": "PermissionRequest", "decision": {{"behavior": "%s", "message": "The user denied this from the votty overview."}}}}}}`, behavior)
-	fmt.println()
+	if answer == "allow" {
+		fmt.println(`{"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {"behavior": "allow"}}}`)
+	} else {
+		fmt.println(`{"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {"behavior": "deny", "message": "The user denied this from the votty overview."}}}`)
+	}
 	return 0
 }
 

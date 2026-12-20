@@ -114,7 +114,13 @@ ctl_start :: proc(app: ^App) -> bool {
 		return false
 	}
 	posix.chmod(strings.clone_to_cstring(c.path, context.temp_allocator), {.IRUSR, .IWUSR})
-	if posix.pipe(&c.wake) != .OK do return false
+	if posix.pipe(&c.wake) != .OK {
+		posix.close(c.listen)
+		posix.unlink(strings.clone_to_cstring(c.path, context.temp_allocator))
+		delete(c.path)
+		c.path = ""
+		return false
+	}
 	for fd in c.wake do posix.fcntl(fd, .SETFD, posix.FD_CLOEXEC)
 	c.reader = thread.create_and_start_with_data(c, ctl_accept_loop)
 	return true
@@ -1328,9 +1334,21 @@ ctl_prepare :: proc(argv: []string) -> (out: []string, err: string) {
 	// board entries remember which node wrote them
 	if len(args) > 1 && args[0] == "board" && args[1] == "set" && node != "" do append(&res, "--from", node)
 	if len(res) > 1 && res[0] == "merge" && !slice.contains(res[:], "--yes") {
-		ok, answer := ctl_call({"ask", res[1], "Merge this node's branch into the main checkout and close the node?", "--options", "yes,no"})
-		if !ok || answer != "yes" do return nil, "merge not approved"
-		append(&res, "--yes")
+		target := ""
+		for i := 1; i < len(res); i += 1 {
+			if res[i] == "--into" {
+				i += 1
+				continue
+			}
+			if strings.has_prefix(res[i], "--") do continue
+			target = res[i]
+			break
+		}
+		if target != "" {
+			ok, answer := ctl_call({"ask", target, "Merge this node's branch into the main checkout and close the node?", "--options", "yes,no"})
+			if !ok || answer != "yes" do return nil, "merge not approved"
+			append(&res, "--yes")
+		}
 	}
 	return res[:], ""
 }
