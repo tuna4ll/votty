@@ -1,5 +1,6 @@
 package main
 
+import "config"
 import "gfx"
 import "core:fmt"
 import "core:os"
@@ -227,8 +228,16 @@ palette_key :: proc(app: ^App, key: i32, m: term.Mods) {
 		list := items(app)
 		p.open = false
 		if len(list) > 0 do run_item(app, list[clamp(p.sel, 0, len(list) - 1)])
-	case glfw.KEY_DOWN, glfw.KEY_TAB:
-		p.sel += 1
+	case glfw.KEY_TAB:
+		if .Shift in m {
+			p.sel = max(p.sel - 1, 0)
+		} else {
+			list := items(app)
+			p.sel = min(p.sel + 1, max(len(list) - 1, 0))
+		}
+	case glfw.KEY_DOWN:
+		list := items(app)
+		p.sel = min(p.sel + 1, max(len(list) - 1, 0))
 	case glfw.KEY_UP:
 		p.sel = max(p.sel - 1, 0)
 	case glfw.KEY_BACKSPACE:
@@ -239,6 +248,15 @@ palette_key :: proc(app: ^App, key: i32, m: term.Mods) {
 		}
 		resize(&p.query, n)
 		p.sel = 0
+	case:
+		if config.lookup_binding(&app.cfg, key, m) == .Paste {
+			for r in glfw.GetClipboardString(app.win) {
+				if !unicode.is_print(r) do continue
+				b, n := utf8.encode_rune(r)
+				append(&p.query, ..b[:n])
+			}
+			p.sel = 0
+		}
 	}
 }
 

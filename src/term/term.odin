@@ -950,20 +950,33 @@ reflow_primary :: proc(t: ^Term, cols, rows: int, on_alt: bool) -> int {
 	h.count = keep
 	h.total = first + top
 
+	remap_line :: proc(line, first, n: int, old_pos: []Old_Pos, out: []Row, line_row: []int) -> int {
+		k := line - first
+		if k >= 0 && k < len(old_pos) {
+			row, _ := locate(out, line_row, old_pos[k])
+			return first + row
+		}
+		if k >= len(old_pos) {
+			return first + n + (k - len(old_pos))
+		}
+		return line
+	}
+
 	// primary placements follow the text they were anchored to
 	g := &t.gfx
 	#reverse for &pl, i in g.placements {
 		if pl.alt || pl.virtual do continue
-		k := pl.line - first
-		if k >= 0 && k < len(old_pos) {
-			row, _ := locate(out[:], line_row, old_pos[k])
-			pl.line = first + row
-		} else if k >= len(old_pos) {
-			pl.line = first + n + (k - len(old_pos))
-		}
+		pl.line = remap_line(pl.line, first, n, old_pos, out[:], line_row)
 		if pl.line < h.total - h.count do ordered_remove(&g.placements, i)
 		g.changed = true
 	}
+
+	// shell integration marks follow the same line mapping
+	sh := &t.shell
+	sh.out_start = remap_line(sh.out_start, first, n, old_pos, out[:], line_row)
+	sh.out_end = remap_line(sh.out_end, first, n, old_pos, out[:], line_row)
+	sh.last_start = remap_line(sh.last_start, first, n, old_pos, out[:], line_row)
+	if sh.has_input do sh.input.line = remap_line(sh.input.line, first, n, old_pos, out[:], line_row)
 
 	screen_free(&t.primary)
 	t.primary = np

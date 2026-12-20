@@ -721,6 +721,7 @@ draw_tab_bar :: proc(app: ^App) {
 	fw, _ := glfw.GetFramebufferSize(app.win)
 	h := f32(bar_height(app))
 	ws := cur_space(app)
+	if ws == nil do return
 	acc := accent(u, ws.id)
 	gfx.push_rect(r, 0, 0, f32(fw), h, gfx.pack(u.head, 1))
 	gfx.push_rect(r, 0, h - 1, f32(fw), 1, gfx.pack(u.line, 1))

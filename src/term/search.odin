@@ -84,7 +84,10 @@ line_matches :: proc(t: ^Term, s: ^Search, line: int, out: ^[dynamic]Match) {
 // sets a new query and starts looking from the given line towards older output
 search_start :: proc(t: ^Term, s: ^Search, query: string, from_line: int) {
 	clear(&s.query)
-	for r in query do append(&s.query, fold(r, s.case_sensitive))
+	for r in query {
+		if rune_width(r) == 0 do continue
+		append(&s.query, fold(r, s.case_sensitive))
+	}
 	s.found = false
 	s.dir = -1
 	s.line = clamp(from_line, first_line(t), last_line(t))

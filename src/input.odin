@@ -344,6 +344,13 @@ on_mouse_button :: proc "c" (w: glfw.WindowHandle, button, action, mods: i32) {
 		if user_present(app) do return
 	}
 	app.mods = to_mods(mods)
+	if app.pal.open {
+		if action == glfw.PRESS {
+			app.pal.open = false
+			app.dirty = true
+		}
+		return
+	}
 	if app.ov.open {
 		overview_button(app, button, action)
 		return
@@ -490,6 +497,7 @@ on_cursor_pos :: proc "c" (w: glfw.WindowHandle, x, y: f64) {
 on_scroll :: proc "c" (w: glfw.WindowHandle, dx, dy: f64) {
 	app := app_of(w)
 	context = app.ctx
+	if app.pal.open do return
 	if app.ov.open {
 		overview_scroll(app, dy)
 		return

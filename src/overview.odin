@@ -337,6 +337,7 @@ overview_key :: proc(app: ^App, key: i32, m: term.Mods) {
 			return
 		}
 	}
+	if m & {.Ctrl, .Alt, .Super} != {} do return
 	switch key {
 	case glfw.KEY_ENTER, glfw.KEY_KP_ENTER:
 		if sel != nil do open_node(app, sel)
@@ -432,7 +433,12 @@ overview_char :: proc(app: ^App, ch: rune) {
 }
 
 card_at :: proc(app: ^App, mx, my: f32) -> ^Workspace {
+	if sel := app.ov.sel; sel != nil {
+		x, y, w, h, _ := card_rect(app, sel)
+		if mx >= x && mx < x + w && my >= y && my < y + h do return sel
+	}
 	#reverse for ws in app.spaces {
+		if ws == app.ov.sel do continue
 		x, y, w, h, _ := card_rect(app, ws)
 		if mx >= x && mx < x + w && my >= y && my < y + h do return ws
 	}

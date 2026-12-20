@@ -818,7 +818,7 @@ osc_dispatch :: proc(t: ^Term, s: string) {
 	switch code {
 	case 0, 2:
 		clear(&t.title)
-		append(&t.title, rest[:min(len(rest), 1024)])
+		append(&t.title, truncate_utf8(rest, 1024))
 		t.title_dirty = true
 	case 4:
 		for len(rest) > 0 {
@@ -899,9 +899,17 @@ osc_dispatch :: proc(t: ^Term, s: string) {
 }
 
 @(private)
+truncate_utf8 :: proc(s: string, limit: int) -> string {
+	if len(s) <= limit do return s
+	n := limit
+	for n > 0 && s[n] & 0xc0 == 0x80 do n -= 1
+	return s[:n]
+}
+
+@(private)
 set_notify :: proc(t: ^Term, text: string) {
 	clear(&t.notify)
-	append(&t.notify, text[:min(len(text), 512)])
+	append(&t.notify, truncate_utf8(text, 512))
 	t.notify_seq += 1
 }
 

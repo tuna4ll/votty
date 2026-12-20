@@ -241,7 +241,7 @@ KEY_NAMES := [?]struct {
 parse_keys :: proc(s: string) -> (b: Binding, ok: bool) {
 	rest := s
 	for part in strings.split_iterator(&rest, "+") {
-		p := strings.trim_space(part)
+		p := strings.to_lower(strings.trim_space(part), context.temp_allocator)
 		switch p {
 		case "ctrl", "control":
 			b.mods += {.Ctrl}
@@ -363,7 +363,11 @@ config_load :: proc(c: ^Config, path: string, errors: ^[dynamic]string, depth :=
 		if key == "include" {
 			// relative includes follow the file that names them
 			inc := expand_home(val)
-			if !strings.has_prefix(inc, "/") do inc = fmt.tprintf("%s/%s", path[:max(strings.last_index_byte(path, '/'), 0)], inc)
+			if !strings.has_prefix(inc, "/") {
+				if slash := strings.last_index_byte(path, '/'); slash >= 0 {
+					inc = fmt.tprintf("%s/%s", path[:slash], inc)
+				}
+			}
 			if depth >= MAX_INCLUDE_DEPTH {
 				append(errors, fmt.tprintf("%s:%d: includes nested too deeply", path, n))
 			} else {
@@ -696,6 +700,24 @@ config_save :: proc(path, key, value: string) -> string {
 	// a dotfile symlink stays a symlink: the rename happens next to its target
 	real := path
 	if abs, err := os.get_absolute_path(path, context.temp_allocator); err == nil do real = abs
+	resolved := false
+	for _ in 0 ..< 16 {
+		target, err := os.read_link(real, context.temp_allocator)
+		if err != nil {
+			resolved = true
+			break
+		}
+		if !strings.has_prefix(target, "/") {
+			dir := real[:max(strings.last_index_byte(real, '/'), 0)]
+			target = fmt.tprintf("%s/%s", dir, target)
+		}
+		if abs, aerr := os.get_absolute_path(target, context.temp_allocator); aerr == nil {
+			real = abs
+		} else {
+			real = target
+		}
+	}
+	if !resolved do return fmt.tprintf("too many symlinks resolving %s", path)
 	data, _ := os.read_entire_file(real, context.temp_allocator)
 	lines := strings.split(string(data), "\n", context.temp_allocator)
 	entry := fmt.tprintf("%s = %s", key, value)
