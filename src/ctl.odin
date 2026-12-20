@@ -528,7 +528,7 @@ CTL_HELP :: `commands (NODE is an id or a name, "self" inside votty):
   recap [--since 30m] [--show]           what happened while you were away (the card votty shows when you return)
   record start [--every 2s] | record stop FILE.gif|FILE.mp4 [--fps 10] | record status
                                          film the overview and turn it into a sped up GIF or video
-  spawn NAME TASK [--worktree] [--branch B] [--with claude|codex|opencode] [--model M] [--lead NODE]
+  spawn NAME TASK [--worktree] [--branch B] [--cwd D] [--with claude|codex|opencode] [--model M] [--lead NODE]
                                          start an agent on a task (on its own worktree with --worktree);
                                          an agent of that name already running gets it as a message
   goal NODE TEXT --check COMMAND [--max ROUNDS]
@@ -545,8 +545,8 @@ CTL_HELP :: `commands (NODE is an id or a name, "self" inside votty):
   read NODE [--last | --lines N | --since CURSOR] [--json]
                                          screen text, the last command's output, or
                                          lines after a cursor (--json returns the next cursor)
-  wait NODE [--idle SECONDS] [--timeout SECONDS]
-                                         until the next command finishes, or the node is quiet
+  wait NODE [--idle SECONDS] [--result] [--timeout SECONDS]
+                                         until the next command finishes, the node is quiet, or a result is set
   link FROM TO pipe|pipe-fail|after [CMD] | unlink FROM [TO]
                                          pipe-fail pastes FROM's output into TO and submits it
                                          whenever a command in FROM fails
@@ -570,7 +570,7 @@ CTL_HELP :: `commands (NODE is an id or a name, "self" inside votty):
                                          flag the node as stuck when busy but silent, a command
                                          runs too long, the same command keeps failing, or its
                                          agent uses more tokens (its tools are then refused)
-  merge NODE [--into BRANCH] [--keep] [--yes]
+  merge NODE [--into BRANCH] [--rebase] [--keep] [--yes]
                                          after the user approves, merge the node's worktree branch
                                          into the main checkout, close the node and drop the worktree
   checkpoint NODE [LABEL] | checkpoints NODE [--json] | rollback NODE N

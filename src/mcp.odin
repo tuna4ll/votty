@@ -55,12 +55,22 @@ MCP_TOOLS := [?]Mcp_Tool {
 	{"spawn", "start an agent on a task, optionally on its own git worktree; a running agent of that name gets the task as a message", {"spawn"}, {
 			{"name", "string", "node name", "", true},
 			{"task", "string", "what to do, where, and how to check it", "", true},
+			{"cwd", "string", "working directory", "--cwd", false},
 			{"worktree", "boolean", "its own worktree and branch", "--worktree", false},
-			{"with", "string", "claude or codex", "--with", false},
+			{"branch", "string", "branch name for its worktree", "--branch", false},
+			{"with", "string", "claude, codex or opencode", "--with", false},
 			{"model", "string", "model for the agent", "--model", false},
 			{"lead", "string", "node the agent reports to", "--lead", false},
 		}},
 	{"goal", "keep an agent working until a check command passes", {"goal"}, {NODE, {"text", "string", "the goal", "", true}, {"check", "string", "command that passes when the goal is met", "--check", true}, {"max", "integer", "most rounds", "--max", false}}},
+	{"watcher", "start the watcher agent told about stuck nodes, failures, finished turns and overlapping edits", {"watcher"}, {{"with", "string", "claude, codex or opencode", "--with", false}, {"model", "string", "model for the watcher", "--model", false}}},
+	{"trigger_add", "run a ctl command when files change, on a schedule or when CI fails", {"trigger", "add"}, {
+			{"kind", "string", "change, every or ci", "", true},
+			{"arg", "string", "path for change, duration (>= 1m) for every, or optional branch for ci", "", false},
+			{"command", "array", "ctl command fields; {text} becomes what happened", "--", true},
+		}},
+	{"trigger_list", "every trigger with how often it fired", {"trigger", "list"}, {}},
+	{"trigger_rm", "drop a trigger", {"trigger", "rm"}, {{"id", "integer", "trigger id", "", true}}},
 	{"msg", "message another agent node; it reaches the agent between its steps or as its next prompt", {"msg"}, {NODE, {"text", "string", "message", "", true}}},
 	{"ask", "ask the user a question and block until answered", {"ask"}, {
 			NODE,
@@ -71,32 +81,49 @@ MCP_TOOLS := [?]Mcp_Tool {
 	{"answer", "answer another node's pending question", {"answer"}, {NODE, {"text", "string", "the answer or an option number", "", true}}},
 	{"board_set", "write a shared board entry", {"board", "set"}, {{"key", "string", "entry name", "", true}, {"text", "string", "content", "", true}}},
 	{"board_get", "read a shared board entry", {"board", "get"}, {{"key", "string", "entry name", "", true}}},
+	{"board_rm", "drop a shared board entry", {"board", "rm"}, {{"key", "string", "entry name", "", true}}},
 	{"board_list", "every shared board entry", {"board", "list", "--json"}, {}},
 	{"plan_add", "add an item to the plan checklist on the overview", {"plan", "add"}, {{"text", "string", "the item", "", true}, {"node", "string", "node doing it; merging it ticks the item", "--node", false}}},
 	{"plan_done", "tick a plan item", {"plan", "done"}, {{"n", "integer", "item number", "", true}}},
 	{"plan_list", "the plan checklist", {"plan", "list"}, {}},
+	{"plan_clear", "clear the plan checklist", {"plan", "clear"}, {}},
 	{"result_set", "leave this node's result for the stages or lead that wait on it, usually JSON", {"result", "set"}, {NODE, {"text", "string", "the result", "", true}}},
 	{"result_get", "a node's result", {"result", "get"}, {NODE}},
-	{"flow_run", "run a flow file of stages: agents, commands and questions", {"flow", "run"}, {{"file", "string", "absolute path of the .flow file", "", true}, {"task", "string", "what the flow works on", "", true}, {"priority", "integer", "higher runs first when agents are limited", "--priority", false}}},
+	{"flow_run", "run a flow file of stages: agents, commands and questions", {"flow", "run"}, {
+			{"file", "string", "path of the .flow file", "", true},
+			{"task", "string", "what the flow works on", "", true},
+			{"priority", "integer", "higher runs first when agents are limited", "--priority", false},
+			{"lead", "string", "node the flow's agents report to", "--lead", false},
+		}},
+	{"flow_check", "check a flow file and list its stages", {"flow", "check"}, {{"file", "string", "path of the .flow file", "", true}}},
+	{"flow_list", "every flow with its state and task", {"flow", "list"}, {}},
 	{"flow_show", "a flow's stages and their instances", {"flow", "show"}, {{"id", "string", "flow id or name", "", true}}},
+	{"flow_pause", "pause a flow", {"flow", "pause"}, {{"id", "string", "flow id or name", "", true}}},
+	{"flow_resume", "resume a paused flow", {"flow", "resume"}, {{"id", "string", "flow id or name", "", true}}},
+	{"flow_stop", "stop a flow", {"flow", "stop"}, {{"id", "string", "flow id or name", "", true}}},
+	{"flow_max", "limit or show concurrent agents across all flows (0 for no limit)", {"flow", "max"}, {{"n", "integer", "most agents at once across all flows", "", false}}},
 	{"link", "add an edge: pipe, or after with the command to run in the target", {"link"}, {
 			{"from", "string", "source node", "", true},
 			{"to", "string", "target node", "", true},
 			{"kind", "string", "pipe, pipe-fail or after", "", true},
 			{"command", "string", "command for an after link", "", false},
 		}},
+	{"unlink", "remove edges from a node, or to one target", {"unlink"}, {{"from", "string", "source node", "", true}, {"to", "string", "target node (omit to drop all outgoing edges)", "", false}}},
 	{"tag", "add tags to a node", {"tag"}, {NODE, {"tags", "array", "tags", "", true}}},
+	{"untag", "remove tags from a node", {"untag"}, {NODE, {"tags", "array", "tags", "", true}}},
 	{"watch", "flag a node as stuck when silent, slow or failing repeatedly", {"watch"}, {
 			NODE,
 			{"quiet", "string", "busy but silent this long, like 10m", "--quiet", false},
 			{"max", "string", "one command running this long", "--max", false},
 			{"repeat", "integer", "the same command failing this many times", "--repeat", false},
 			{"tokens", "integer", "an agent using more tokens than this; its tools are refused after", "--tokens", false},
+			{"off", "boolean", "turn watching off", "--off", false},
 		}},
 	{"merge", "after the user approves, merge a node's worktree branch into the main checkout, close it and drop the worktree", {"merge"}, {
 			NODE,
 			{"into", "string", "branch the main checkout must have out", "--into", false},
 			{"keep", "boolean", "keep the node and its worktree", "--keep", false},
+			{"rebase", "boolean", "rebase onto the target branch before merging", "--rebase", false},
 		}},
 	{"checkpoint", "save the node's working tree, untracked files included", {"checkpoint"}, {NODE, {"label", "string", "what it is", "", false}}},
 	{"checkpoints", "the node's checkpoints, newest first", {"checkpoints", "--json"}, {NODE}},
@@ -121,6 +148,7 @@ MCP_TOOLS := [?]Mcp_Tool {
 	{"task_claim", "take the next ready task for a node", {"task", "claim"}, {NODE}},
 	{"task_done", "mark a task done", {"task", "done"}, {{"id", "integer", "task id", "", true}, {"result", "string", "one line outcome", "--result", false}}},
 	{"task_fail", "mark a task failed", {"task", "fail"}, {{"id", "integer", "task id", "", true}, {"result", "string", "why", "--result", false}}},
+	{"task_rm", "drop a task", {"task", "rm"}, {{"id", "integer", "task id", "", true}}},
 }
 
 @(private = "file")
@@ -157,7 +185,7 @@ mcp_argv :: proc(t: Mcp_Tool, a: json.Object) -> (argv: []string, err: string) {
 		}
 		switch p.flag {
 		case "":
-			append(&out, ..words[:])
+			for w in words do if w != "" || p.required do append(&out, w)
 		case "--":
 			append(&tail, "--")
 			append(&tail, ..words[:])
